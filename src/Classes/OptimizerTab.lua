@@ -82,9 +82,11 @@ function OptimizerTabClass:OptimizerTab(build)
 	controls.minEhp.tooltipText = "Minimum Total EHP. Leave blank for no minimum."
 
 	controls.budgetLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 64, 0, 16 }, "^7Trial budget")
-	controls.budget = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 62, 100, 20 }, tostring(defaults.budget), nil, "%D", 4, reset)
-	controls.budget.tooltipText = "Maximum number of candidate allocations to evaluate (1-500, default 120)."
-	controls.budgetHint = new("LabelControl"):LabelControl({ "LEFT", controls.budget, "RIGHT" }, { 8, 0, 0, 16 }, "^8(1-500, default 120)")
+	controls.budget = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 62, 100, 20 }, tostring(defaults.budget), nil, "%D", 5, reset)
+	controls.budget.tooltipText = "Total candidate trials. Raise the budget after an evolutionary run to continue from the last result.\nKeep this build, seed and all other settings unchanged. Changing the seed starts fresh."
+	controls.budgetHint = new("LabelControl"):LabelControl({ "LEFT", controls.budget, "RIGHT" }, { 8, 0, 0, 16 }, function()
+		return "^8(1-"..self:BudgetLimit()..", default 120)"
+	end)
 
 	controls.minRefundsLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 88, 0, 16 }, function()
 		return isLocalScope() and "^7Min refunds" or "^8Min refunds"
@@ -182,10 +184,15 @@ function OptimizerTabClass:OptimizerTab(build)
 	return self
 end
 
+function OptimizerTabClass:BudgetLimit()
+	local strategy = self.controls.strategy:GetSelValueByKey("value")
+	return (strategy == "evolution" or strategy == "guided") and 10000 or 500
+end
+
 function OptimizerTabClass:GetSettings()
 	local controls = self.controls
 	local metric = controls.metric:GetSelValueByKey("stat")
-	local budget = clampInteger(controls.budget.buf, defaults.budget, 1, 500)
+	local budget = clampInteger(controls.budget.buf, defaults.budget, 1, self:BudgetLimit())
 	local minEhp = tonumber(controls.minEhp.buf)
 	local maxRefunds = clampInteger(controls.maxRefunds.buf, defaults.maxRefunds, 1, 12)
 	local travelAttribute = controls.travelAttribute:GetSelValueByKey("value")

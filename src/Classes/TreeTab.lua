@@ -452,7 +452,10 @@ function TreeTabClass:InitOptimizer()
 		if not xml then return end
 		local settings = { self.build.optimizerTab:GetSettings() }
 		local metric, budget = settings[1], settings[2]
-		local ok, job = pcall(optimizer.start, xml, unpack(settings, 1, 9))
+		if self.optimizerCheckpointRevision == self.build.outputRevision then
+			settings[10] = self.optimizerCheckpoint
+		end
+		local ok, job = pcall(optimizer.start, xml, unpack(settings, 1, 10))
 		if not ok then
 			self:CancelOptimization("Could not start", job)
 			return
@@ -497,8 +500,15 @@ function TreeTabClass:UpdateOptimization()
 			if result.screened and result.screened > 0 then
 				status = status..s_format("    %d offspring screened", result.screened)
 			end
+			if result.reused and result.reused > 0 then
+				status = status..s_format("    %d reused", result.reused)
+			end
 			self.controls.optimizeStatus.label = status
 			return
+		end
+		if result.state == "done" and result.resumable then
+			self.optimizerCheckpoint = run.job
+			self.optimizerCheckpointRevision = run.revision
 		end
 		run.job = nil
 		if result.state == "done" then
@@ -512,7 +522,8 @@ function TreeTabClass:UpdateOptimization()
 				run.preview = spec
 				local summary
 				summary, self.optimizerDetails, run.nodes = describeSwap(self.build.spec, spec, result)
-				self.controls.optimizeStatus.label = optimizerMetrics[run.metric]..": "..scores.."    "..summary
+				local reused = result.reused and result.reused > 0 and s_format("    ^7%d reused", result.reused) or ""
+				self.controls.optimizeStatus.label = optimizerMetrics[run.metric]..": "..scores.."    "..summary..reused
 			elseif result.count == 0 then
 				self:CancelOptimization("No swaps found in this range")
 			elseif not scores then
@@ -549,6 +560,9 @@ function TreeTabClass:ImportOptimization()
 end
 
 function TreeTabClass:PollOptimization()
+	if self.optimizerCheckpoint and self.optimizerCheckpointRevision ~= self.build.outputRevision then
+		self.optimizerCheckpoint = nil
+	end
 	if self.cancellingJob and self.cancellingJob:poll().state ~= "running" then
 		self.cancellingJob = nil
 	end
