@@ -350,6 +350,11 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 		self.viewMode = "COMPARE"
 	end)
 	self.controls.modeCompare.locked = function() return self.viewMode == "COMPARE" end
+	self.controls.modeOptimizer = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.modeCompare, "RIGHT" }, { 4, 0, 84, 20 }, "Optimizer", function()
+		self.viewMode = "OPTIMIZER"
+	end)
+	self.controls.modeOptimizer.locked = function() return self.viewMode == "OPTIMIZER" end
+	self.controls.modeOptimizer.shown = function() return self.optimizerTab ~= nil end
 	-- Skills
 	self.controls.mainSkillLabel = new("LabelControl"):LabelControl({ "TOPLEFT", self.anchorSideBar, "TOPLEFT" }, { 0, 80, 300, 16 }, "^7Main Skill:")
 	self.controls.mainSocketGroup = new("DropDownControl"):DropDownControl({ "TOPLEFT", self.controls.mainSkillLabel, "BOTTOMLEFT" }, { 0, 2, 300, 18 }, nil, function(index, value)
@@ -517,6 +522,10 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 	self.configTab = new("ConfigTab"):ConfigTab(self)
 	self.itemsTab = new("ItemsTab"):ItemsTab(self)
 	self.treeTab = new("TreeTab"):TreeTab(self)
+	self.optimizerTab = nil
+	if self.treeTab.controls.optimize then
+		self.optimizerTab = new("OptimizerTab"):OptimizerTab(self)
+	end
 	self.skillsTab = new("SkillsTab"):SkillsTab(self)
 	self.calcsTab = new("CalcsTab"):CalcsTab(self)
 	self.controls.breakdown = new("CalcBreakdownControl"):CalcBreakdownControl(self.calcsTab)
@@ -528,6 +537,9 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 	-- ensure that we don't refer to outdated calc tab sections
 	self.breakdownIndex = nil
 	self.compareTab = new("CompareTab"):CompareTab(self)
+	if self.viewMode == "OPTIMIZER" and not self.optimizerTab then
+		self.viewMode = "TREE"
+	end
 	-- Used for pinned calculation panes
 	self.overlayPanes = { }
 
@@ -1189,7 +1201,7 @@ end
 function buildMode:Save(xml)
 	xml.attrib = {
 		targetVersion = self.targetVersion,
-		viewMode = self.viewMode,
+		viewMode = self.viewMode == "OPTIMIZER" and "TREE" or self.viewMode,
 		level = tostring(self.characterLevel),
 		className = self.spec.curClassName,
 		ascendClassName = self.spec.curAscendClassName,
@@ -1450,6 +1462,8 @@ function buildMode:OnFrame(inputEvents)
 		self.calcsTab:Draw(tabViewPort, inputEvents)
 	elseif self.viewMode == "COMPARE" then
 		self.compareTab:Draw(tabViewPort, inputEvents)
+	elseif self.viewMode == "OPTIMIZER" and self.optimizerTab then
+		self.optimizerTab:Draw(tabViewPort, inputEvents)
 	end
 
 	-- Draw overlay panes on top of all tab content (last = topmost)

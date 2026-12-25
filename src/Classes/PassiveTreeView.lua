@@ -1279,6 +1279,12 @@ function PassiveTreeViewClass:Draw(build, viewPort, inputEvents)
 			end
 		end
 
+		if self.highlightSwap and compareNode and (node.alloc or false) ~= (compareNode.alloc or false) then
+			SetDrawLayer(nil, 31)
+			SetDrawColor(self:GetCompareNodeColor(node, compareNode, spec, build))
+			local size = m_max(10, 140 * scale / self.zoom ^ 0.2)
+			DrawImage(self.highlightRing, scrX - size, scrY - size, size * 2, size * 2)
+		end
 		if self.searchStrResults[nodeId] then
 			-- Node matches the search string, show the highlight circle
 			SetDrawLayer(nil, 30)
