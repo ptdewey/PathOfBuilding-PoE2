@@ -20,6 +20,8 @@ local s_gsub = string.gsub
 local s_byte = string.byte
 local tradeHelpers = require("Classes.TradeHelpers")
 local dkjson = require "dkjson"
+local optimizer = prerequire("poe2opt")
+local optimizerBudget = 60
 
 -- Helper function to find toast index by content pattern
 -- TODO: remove this when when we can control toast notifications better
@@ -342,15 +344,175 @@ function TreeTabClass:TreeTab(build)
 	self.controls.specConvertAll = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.specConvert, "RIGHT" }, { 8, 0, function() return DrawStringWidth(16, "VAR", buildConvertAllButtonLabel()) + 20 end, 20 }, buildConvertAllButtonLabel, function()
 		self:OpenVersionConvertAllPopup(getLatestTreeVersion())
 	end)
+	if optimizer then
+		self:InitOptimizer()
+	end
 	return self
 end
 
+local function optimizerSnapshot(tab)
+	local savedSearch = tab.viewer.searchStrSaved
+	local xml = tab.build:SaveDB("optimizer")
+	tab.viewer.searchStrSaved = savedSearch
+	return xml and xml:gsub("<TreeView [^>]*/>", "")
+end
+
+local function describeSwap(original, proposed)
+	local changes = { }
+	for id, node in pairs(original.allocNodes) do
+		if not proposed.allocNodes[id] then t_insert(changes, "^xFF7070- "..node.name) end
+	end
+	for id, node in pairs(proposed.allocNodes) do
+		if not original.allocNodes[id] then t_insert(changes, "^x70FF70+ "..node.name) end
+	end
+	return t_concat(changes, "    ")
+end
+
+local function loadOptimizedSpec(build, xml)
+	local db, err = common.xml.ParseXML(xml)
+	assert(db and db[1] and db[1].elem == "PathOfBuilding2", err or "Invalid optimizer output")
+	for _, section in ipairs(db[1]) do
+		if section.elem == "Tree" then
+			local node = section[tonumber(section.attrib.activeSpec)]
+			assert(node and node.elem == "Spec" and node.attrib.nodes, "Missing optimized tree")
+			assert(node.attrib.treeVersion == build.spec.treeVersion, "Tree versions differ")
+			local spec = new("PassiveSpec"):PassiveSpec(build, node.attrib.treeVersion)
+			assert(not spec:Load(node, "optimizer"), "Could not load optimized tree")
+			spec:PostLoad()
+			for id in node.attrib.nodes:gmatch("%d+") do
+				assert(spec.allocNodes[tonumber(id)], "Missing optimized passive "..id)
+			end
+			return spec
+		end
+	end
+	error("Missing optimizer tree")
+end
+
+function TreeTabClass:InitOptimizer()
+	local controls = self.controls
+	local function reset()
+		self:CancelOptimization("")
+	end
+	controls.optimizeMetric = new("DropDownControl"):DropDownControl({ "LEFT", self.anchorControls, "RIGHT" }, { 0, 0, 138, 20 }, {
+		{ label = "Combined DPS", stat = "CombinedDPS" },
+		{ label = "Poison DPS", stat = "PoisonDPS" },
+		{ label = "Total EHP", stat = "TotalEHP" },
+	}, reset)
+	controls.optimizeMinEHP = new("EditControl"):EditControl({ "LEFT", controls.optimizeMetric, "RIGHT" }, { 8, 0, 98, 20 }, "", "Min EHP", "%D", 9, reset)
+	controls.optimizeMinEHP.tooltipText = "Minimum total effective hit pool. Leave blank for no minimum."
+	controls.optimize = new("ButtonControl"):ButtonControl({ "LEFT", controls.optimizeMinEHP, "RIGHT" }, { 8, 0, 90, 20 }, function()
+		if not self.optimization then return "Optimize" end
+		return self.optimization.job and "Cancel" or "Dismiss"
+	end, function()
+		if self.optimization then
+			self:CancelOptimization(self.optimization.job and "Cancelled" or "")
+			return
+		end
+		reset()
+		local xml = optimizerSnapshot(self)
+		if not xml then return end
+		local metric = controls.optimizeMetric:GetSelValueByKey("stat")
+		local ok, job = pcall(optimizer.start, xml, metric, optimizerBudget, tonumber(controls.optimizeMinEHP.buf))
+		if not ok then
+			self:CancelOptimization("Could not start", job)
+			return
+		end
+		self.optimization = { job = job, snapshot = xml, revision = self.build.outputRevision }
+		controls.optimizeStatus.label = "Searching..."
+	end)
+	controls.optimize.enabled = function() return not self.cancellingJob end
+	controls.optimize.tooltipText = function()
+		if self.optimization and self.optimization.preview then return "Dismiss the preview without changing your tree." end
+		return self.optimizeError or s_format("Test up to %d one-point swaps. Green adds a passive; red refunds one.", optimizerBudget)
+	end
+	controls.optimizeImport = new("ButtonControl"):ButtonControl({ "LEFT", controls.optimize, "RIGHT" }, { 8, 0, 120, 20 }, "Add & Compare", function()
+		self:ImportOptimization()
+	end)
+	controls.optimizeImport.shown = function() return self.optimization and self.optimization.preview ~= nil end
+	controls.optimizeStatus = new("LabelControl"):LabelControl({ "LEFT", controls.optimizeImport, "RIGHT", true }, { 8, 0, 0, 16 }, "")
+end
+
+function TreeTabClass:CancelOptimization(message, err)
+	self.optimizerComparison = nil
+	if self.optimization and self.optimization.job then
+		-- Releasing a live native job joins the worker on the UI thread.
+		self.cancellingJob = self.optimization.job
+		self.cancellingJob:cancel()
+	end
+	self.optimization = nil
+	self.optimizeError = err and tostring(err)
+	self.controls.optimizeStatus.label = err and (message.." (hover Optimize for details)") or message
+end
+
+function TreeTabClass:UpdateOptimization()
+	local run = self.optimization
+	if self.build.buildFlag or self.build.outputRevision ~= run.revision then
+		self:CancelOptimization("Build changed. Run again.")
+	elseif run.job then
+		local result = run.job:poll()
+		if result.state == "running" then
+			self.controls.optimizeStatus.label = s_format("Searching... %d / %d", result.count, optimizerBudget)
+			return
+		end
+		run.job = nil
+		if result.state == "done" then
+			local scores = result.before and result.after and s_format("%.7g -> %.7g", result.before, result.after)
+			if result.xml and scores and result.after > result.before then
+				local ok, spec = pcall(loadOptimizedSpec, self.build, result.xml)
+				if not ok then
+					self:CancelOptimization("Preview failed", spec)
+					return
+				end
+				run.preview = spec
+				self.controls.optimizeStatus.label = scores.."    "..describeSwap(self.build.spec, spec)
+			else
+				self:CancelOptimization(scores and scores.." (no improvement)" or "No improvement found")
+			end
+		elseif result.state == "cancelled" then
+			self:CancelOptimization("Cancelled")
+		else
+			self:CancelOptimization("Search failed", result.error)
+		end
+	end
+end
+
+function TreeTabClass:ImportOptimization()
+	local run = self.optimization
+	if self.build.buildFlag or self.build.outputRevision ~= run.revision or optimizerSnapshot(self) ~= run.snapshot then
+		self:CancelOptimization("Build changed. Run again.")
+		return
+	end
+	local spec = run.preview
+	self.optimization = nil
+	self.optimizerComparison = spec
+	self.comparisonRevision = run.revision
+	spec.id = #self.specList + 1
+	spec.title = "Optimized "..self.controls.optimizeMetric:GetSelValueByKey("label").." #"..spec.id
+	t_insert(self.specList, spec)
+	self.modFlag = true
+	self.build:SyncLoadouts()
+	self:SetCompareSpec(spec.id)
+	self.controls.compareCheck.state = true
+	self.controls.compareCheck.changeFunc(true)
+end
+
 function TreeTabClass:Draw(viewPort, inputEvents)
+	if self.cancellingJob and self.cancellingJob:poll().state ~= "running" then
+		self.cancellingJob = nil
+	end
+	if self.optimizerComparison and (not self.isComparing or self.compareSpec ~= self.optimizerComparison or self.build.outputRevision ~= self.comparisonRevision) then
+		self.optimizerComparison = nil
+		self.controls.optimizeStatus.label = ""
+	end
+	if self.optimization then
+		self:UpdateOptimization()
+	end
 	self.anchorControls.x = viewPort.x + 4
 	self.anchorControls.y = viewPort.y + viewPort.height - 24
 
+	local optimizerFocused = self.selControl and (self.selControl == self.controls.optimizeMetric or self.selControl == self.controls.optimizeMinEHP)
 	for id, event in ipairs(inputEvents) do
-		if event.type == "KeyDown" then
+		if event.type == "KeyDown" and not optimizerFocused then
 			if event.key == "z" and IsKeyDown("CTRL") then
 				self.build.spec:Undo()
 				self.build.buildFlag = true
@@ -431,6 +593,17 @@ function TreeTabClass:Draw(viewPort, inputEvents)
 	end
 
 	local bottomDrawerHeight = self.controls.powerReportList.shown and 194 or 0
+	if optimizer then
+		local status = self.controls.optimizeStatus
+		local wrap = status.label ~= "" and viewPort.width < 480 + status:GetProperty("width")
+		self.controls.optimizeMetric.y = wrap and -22 or 0
+		if wrap then
+			status:SetAnchor("LEFT", self.anchorControls, "RIGHT", 0, 0)
+		else
+			status:SetAnchor("LEFT", self.controls.optimizeImport, "RIGHT", 8, 0, true)
+		end
+		bottomDrawerHeight = bottomDrawerHeight + (wrap and 46 or 24)
+	end
 	self.controls.specSelect.y = -bottomDrawerHeight - linesHeight
 
 	local treeViewPort = { x = viewPort.x, y = viewPort.y, width = viewPort.width, height = viewPort.height - (self.showConvert and 64 + bottomDrawerHeight + linesHeight or 32 + bottomDrawerHeight + linesHeight)}
@@ -438,7 +611,7 @@ function TreeTabClass:Draw(viewPort, inputEvents)
 		self.viewer:Focus(self.jumpToNode, treeViewPort, self.build)
 		self.jumpToNode = nil
 	end
-	self.viewer.compareSpec = self.isComparing and self.specList[self.activeCompareSpec] or nil
+	self.viewer.compareSpec = self.optimization and self.optimization.preview or self.isComparing and self.specList[self.activeCompareSpec] or nil
 	self.build.calcsTab.pathPowerWanted = self.controls.powerReportList.shown
 	self.viewer:Draw(self.build, treeViewPort, inputEvents)
 
