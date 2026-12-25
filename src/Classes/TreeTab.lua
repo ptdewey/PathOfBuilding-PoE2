@@ -376,7 +376,7 @@ end
 local function describeSwap(original, proposed, result)
 	local refunds, refundCount = changedPassives(original, proposed)
 	local additions, addCount = changedPassives(proposed, original)
-	local lines = { s_format("%d swaps tested, including %d multi-point routes", result.count, result.routed or 0) }
+	local lines = { s_format("%d trials    %d multi-point    %d over 12 points", result.count, result.routed or 0, result.large or 0) }
 	for _, key in ipairs({ "CombinedDPS", "PoisonDPS", "TotalEHP", "PhysicalMaximumHitTaken" }) do
 		local values = result.deltas and result.deltas[key]
 		if values then
@@ -445,8 +445,9 @@ function TreeTabClass:InitOptimizer()
 		self:CancelOptimization("")
 		local xml = optimizerSnapshot(self)
 		if not xml then return end
-		local metric, budget, floor, maxRefunds, attribute, minRefunds = self.build.optimizerTab:GetSettings()
-		local ok, job = pcall(optimizer.start, xml, metric, budget, floor, maxRefunds, attribute, minRefunds)
+		local settings = { self.build.optimizerTab:GetSettings() }
+		local metric, budget = settings[1], settings[2]
+		local ok, job = pcall(optimizer.start, xml, unpack(settings, 1, 9))
 		if not ok then
 			self:CancelOptimization("Could not start", job)
 			return

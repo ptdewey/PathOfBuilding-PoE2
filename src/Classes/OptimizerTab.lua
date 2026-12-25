@@ -19,12 +19,26 @@ local attributes = {
 	{ label = "Intelligence", value = "Intelligence" },
 }
 
+local scopes = {
+	{ label = "Local (bounded)", value = "local" },
+	{ label = "Whole tree", value = "whole" },
+}
+
+local strategies = {
+	{ label = "Scan", value = "scan" },
+	{ label = "Kernel UCB", value = "kernel" },
+	{ label = "Random forest", value = "forest" },
+}
+
 local defaults = {
 	metric = "CombinedDPS",
 	budget = 120,
 	maxRefunds = 5,
 	minRefunds = 1,
 	travelAttribute = "Dexterity",
+	scope = "local",
+	strategy = "scan",
+	seed = 7,
 }
 
 local function clampInteger(value, default, lower, upper)
@@ -48,40 +62,78 @@ function OptimizerTabClass:OptimizerTab(build)
 		self.build.treeTab:CancelOptimization("")
 	end
 
-	controls.sectionSettings = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 28, 600, 236 }, "^7Optimizer Settings")
+	local function isLocalScope()
+		return controls.scope:GetSelValueByKey("value") == "local"
+	end
 
-	controls.metricLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 18, 0, 16 }, "^7Metric")
-	controls.metric = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 16, 220, 20 }, metrics, reset, "Stat to maximize.")
+	controls.sectionSettings = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 28, 600, 280 }, "^7Optimizer Settings")
+
+	controls.metricLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 16, 0, 16 }, "^7Metric")
+	controls.metric = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 14, 220, 20 }, metrics, reset, "Stat to maximize.")
 	controls.metric:SelByValue(defaults.metric, "stat")
 
-	controls.minEhpLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 46, 0, 16 }, "^7Min EHP")
-	controls.minEhp = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 44, 120, 20 }, "", nil, "%D", 9, reset)
+	controls.minEhpLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 40, 0, 16 }, "^7Min EHP")
+	controls.minEhp = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 38, 120, 20 }, "", nil, "%D", 9, reset)
 	controls.minEhp:SetPlaceholder("Optional")
 	controls.minEhp.tooltipText = "Minimum Total EHP. Leave blank for no minimum."
 
-	controls.budgetLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 74, 0, 16 }, "^7Trial budget")
-	controls.budget = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 72, 100, 20 }, tostring(defaults.budget), nil, "%D", 4, reset)
+	controls.budgetLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 64, 0, 16 }, "^7Trial budget")
+	controls.budget = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 62, 100, 20 }, tostring(defaults.budget), nil, "%D", 4, reset)
 	controls.budget.tooltipText = "Maximum number of candidate allocations to evaluate (1-500, default 120)."
 	controls.budgetHint = new("LabelControl"):LabelControl({ "LEFT", controls.budget, "RIGHT" }, { 8, 0, 0, 16 }, "^8(1-500, default 120)")
 
-	controls.minRefundsLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 102, 0, 16 }, "^7Min refunds")
-	controls.minRefunds = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 100, 70, 20 }, tostring(defaults.minRefunds), nil, "%D", 2, reset)
-	controls.minRefunds.tooltipText = "Minimum passives to refund (1 to max refunds)."
-	controls.maxRefundsLabel = new("LabelControl"):LabelControl({ "LEFT", controls.minRefunds, "RIGHT" }, { 28, 0, 0, 16 }, "^7Max refunds")
+	controls.minRefundsLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 88, 0, 16 }, function()
+		return isLocalScope() and "^7Min refunds" or "^8Min refunds"
+	end)
+	controls.minRefunds = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 86, 70, 20 }, tostring(defaults.minRefunds), nil, "%D", 2, reset)
+	controls.minRefunds.tooltipText = "Minimum passives to refund (1 to max refunds). Ignored on whole-tree scope."
+	controls.minRefunds.enabled = isLocalScope
+	controls.maxRefundsLabel = new("LabelControl"):LabelControl({ "LEFT", controls.minRefunds, "RIGHT" }, { 28, 0, 0, 16 }, function()
+		return isLocalScope() and "^7Max refunds" or "^8Max refunds"
+	end)
 	controls.maxRefunds = new("EditControl"):EditControl({ "LEFT", controls.maxRefundsLabel, "RIGHT" }, { 8, 0, 70, 20 }, tostring(defaults.maxRefunds), nil, "%D", 2, reset)
-	controls.maxRefunds.tooltipText = "Maximum passives to refund (1-12, default 5)."
+	controls.maxRefunds.tooltipText = "Maximum passives to refund (1-12, default 5). Ignored on whole-tree scope."
+	controls.maxRefunds.enabled = isLocalScope
 
-	controls.travelAttributeLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 130, 0, 16 }, "^7Travel attribute")
-	controls.travelAttribute = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 128, 180, 20 }, attributes, reset, "Attribute used for travel attribute passives on new paths.")
+	controls.travelAttributeLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 112, 0, 16 }, "^7Travel attribute")
+	controls.travelAttribute = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 110, 180, 20 }, attributes, reset, "Attribute used for travel attribute passives on new paths.")
 	controls.travelAttribute:SelByValue(defaults.travelAttribute, "value")
 
-	controls.notes = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 160, 0, 16 }, table.concat({
-		"^7Try 3-6 refunds to replace a branch. Travel nodes count toward the total.",
-		"^7Weapon-set passives stay fixed. Only shared points move.",
-		"^7Changing a setting cancels the run or clears the preview.",
-	}, "\n"))
+	controls.scopeLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 136, 0, 16 }, "^7Scope")
+	controls.scope = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 134, 190, 20 }, scopes, reset, "Local changes 1-12 shared passives within the refund range. Whole tree can replace any number of shared passives, ignoring min/max refunds, while fixed nodes and weapon-set passives stay protected.")
+	controls.scope:SelByValue(defaults.scope, "value")
+	controls.scopeHint = new("LabelControl"):LabelControl({ "LEFT", controls.scope, "RIGHT" }, { 24, 0, 0, 16 }, function()
+		return isLocalScope() and "^8Refund range 1-12" or "^8Refund limits overridden"
+	end)
 
-	controls.sectionStatus = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 288, 600, 212 }, "^7Optimization")
+	controls.strategyLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 160, 0, 16 }, "^7Strategy")
+	controls.strategy = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 158, 190, 20 }, strategies, reset, "Scan uses the original order locally and a seeded unguided sample on whole tree. Kernel UCB and Random forest learn a ranking per run; results are not a guaranteed optimum.")
+	controls.strategy:SelByValue(defaults.strategy, "value")
+	controls.seedLabel = new("LabelControl"):LabelControl({ "LEFT", controls.strategy, "RIGHT" }, { 24, 0, 0, 16 }, "^7Seed")
+	controls.seed = new("EditControl"):EditControl({ "LEFT", controls.seedLabel, "RIGHT" }, { 8, 0, 120, 20 }, tostring(defaults.seed), nil, "%D", 9, reset)
+	controls.seed.tooltipText = "Random seed (0-999999999, default 7) for whole-tree sampling and learned strategies."
+
+	controls.notes = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 192, 0, 16 }, function()
+		local lines
+		if isLocalScope() then
+			lines = {
+				"^7Local changes 1-12 shared passives; travel nodes count toward the total.",
+				"^7Weapon-set passives stay fixed. Only shared points move.",
+				"^7Learned rankings are per run; results are not a guaranteed optimum.",
+				"^7Changing a setting cancels the run or clears the preview.",
+			}
+		else
+			lines = {
+				"^7Whole tree replaces any number of shared passives; refund limits ignored.",
+				"^7Fixed nodes and weapon-set passives stay protected.",
+				"^7Learned rankings are per run; results are not a guaranteed optimum.",
+				"^7Changing a setting cancels the run or clears the preview.",
+			}
+		end
+		return table.concat(lines, "\n")
+	end)
+
+	controls.sectionStatus = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 332, 600, 208 }, "^7Optimization")
 	controls.run = new("ButtonControl"):ButtonControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 16, 100, 20 }, function()
 		local treeTab = self.build.treeTab
 		if not treeTab.optimization then
@@ -134,7 +186,10 @@ function OptimizerTabClass:GetSettings()
 	local maxRefunds = clampInteger(controls.maxRefunds.buf, defaults.maxRefunds, 1, 12)
 	local travelAttribute = controls.travelAttribute:GetSelValueByKey("value")
 	local minRefunds = clampInteger(controls.minRefunds.buf, defaults.minRefunds, 1, maxRefunds)
-	return metric, budget, minEhp, maxRefunds, travelAttribute, minRefunds
+	local scope = controls.scope:GetSelValueByKey("value")
+	local strategy = controls.strategy:GetSelValueByKey("value")
+	local seed = clampInteger(controls.seed.buf, defaults.seed, 0, 999999999)
+	return metric, budget, minEhp, maxRefunds, travelAttribute, minRefunds, scope, strategy, seed
 end
 
 function OptimizerTabClass:Draw(viewPort, inputEvents)
