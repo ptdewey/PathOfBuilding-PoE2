@@ -21,7 +21,7 @@ local s_byte = string.byte
 local tradeHelpers = require("Classes.TradeHelpers")
 local dkjson = require "dkjson"
 local optimizer = prerequire("poe2opt")
-local optimizerMetrics = { CombinedDPS = "Combined DPS", PoisonDPS = "Poison DPS", TotalEHP = "Total EHP", PhysicalMaximumHitTaken = "Physical max hit" }
+local optimizerMetrics = { CombinedDPS = "Combined DPS", AverageDamage = "Average damage", PoisonDPS = "Poison DPS", ["Minion.CombinedDPS"] = "Minion Combined DPS", TotalEHP = "Total EHP", PhysicalMaximumHitTaken = "Physical max hit" }
 
 -- Helper function to find toast index by content pattern
 -- TODO: remove this when when we can control toast notifications better
@@ -382,7 +382,7 @@ local function describeSwap(original, proposed, result)
 	elseif result.children and result.children > 0 then
 		lines[1] = lines[1]..s_format("    %d offspring", result.children)
 	end
-	for _, key in ipairs({ "CombinedDPS", "PoisonDPS", "TotalEHP", "PhysicalMaximumHitTaken" }) do
+	for _, key in ipairs({ "CombinedDPS", "AverageDamage", "PoisonDPS", "Minion.CombinedDPS", "TotalEHP", "PhysicalMaximumHitTaken" }) do
 		local values = result.deltas and result.deltas[key]
 		if values then
 			local change = values[1] ~= 0 and s_format(" (%+.2f%%)", (values[2] / values[1] - 1) * 100) or ""

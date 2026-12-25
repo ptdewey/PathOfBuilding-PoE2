@@ -9,7 +9,9 @@ local m_floor = math.floor
 
 local metrics = {
 	{ label = "Combined DPS", stat = "CombinedDPS" },
+	{ label = "Average Damage", stat = "AverageDamage" },
 	{ label = "Poison DPS", stat = "PoisonDPS" },
+	{ label = "Minion Combined DPS", stat = "Minion.CombinedDPS" },
 	{ label = "Total EHP", stat = "TotalEHP" },
 }
 
