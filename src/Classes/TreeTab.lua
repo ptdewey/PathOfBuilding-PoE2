@@ -377,6 +377,9 @@ local function describeSwap(original, proposed, result)
 	local refunds, refundCount = changedPassives(original, proposed)
 	local additions, addCount = changedPassives(proposed, original)
 	local lines = { s_format("%d trials    %d multi-point    %d over 12 points", result.count, result.routed or 0, result.large or 0) }
+	if result.children and result.children > 0 then
+		lines[1] = lines[1]..s_format("    %d offspring", result.children)
+	end
 	for _, key in ipairs({ "CombinedDPS", "PoisonDPS", "TotalEHP", "PhysicalMaximumHitTaken" }) do
 		local values = result.deltas and result.deltas[key]
 		if values then
