@@ -29,6 +29,7 @@ local strategies = {
 	{ label = "Kernel UCB", value = "kernel" },
 	{ label = "Random forest", value = "forest" },
 	{ label = "Evolution", value = "evolution" },
+	{ label = "Guided Evolution", value = "guided" },
 	{ label = "Bayesian EI", value = "bayes" },
 	{ label = "Cross-entropy", value = "cem" },
 }
@@ -110,7 +111,7 @@ function OptimizerTabClass:OptimizerTab(build)
 	end)
 
 	controls.strategyLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 160, 0, 16 }, "^7Strategy")
-	controls.strategy = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 158, 190, 20 }, strategies, reset, "Scan tests a fixed order locally or samples the whole tree.\nEvolution combines and mutates promising trees.\nBayesian EI weighs expected gains against feasibility.\nCross-entropy favors nodes common to the best trials.\nKernel UCB and Random forest rank candidates with uncertainty.")
+	controls.strategy = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 158, 190, 20 }, strategies, reset, "Scan tests a fixed order locally or samples the whole tree.\nEvolution combines and mutates promising trees.\nGuided Evolution uses Bayesian EI to shortlist offspring for PoB.\nBayesian EI weighs expected gains against feasibility.\nCross-entropy favors nodes common to the best trials.\nKernel UCB and Random forest rank candidates with uncertainty.")
 	controls.strategy:SelByValue(defaults.strategy, "value")
 	controls.seedLabel = new("LabelControl"):LabelControl({ "LEFT", controls.strategy, "RIGHT" }, { 24, 0, 0, 16 }, "^7Seed")
 	controls.seed = new("EditControl"):EditControl({ "LEFT", controls.seedLabel, "RIGHT" }, { 8, 0, 120, 20 }, tostring(defaults.seed), nil, "%D", 9, reset)

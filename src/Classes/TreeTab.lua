@@ -377,7 +377,9 @@ local function describeSwap(original, proposed, result)
 	local refunds, refundCount = changedPassives(original, proposed)
 	local additions, addCount = changedPassives(proposed, original)
 	local lines = { s_format("%d trials    %d multi-point    %d over 12 points", result.count, result.routed or 0, result.large or 0) }
-	if result.children and result.children > 0 then
+	if result.screened and result.screened > 0 then
+		lines[1] = s_format("%d trials    %d over 12 points    %d offspring tested / %d screened", result.count, result.large, result.children, result.screened)
+	elseif result.children and result.children > 0 then
 		lines[1] = lines[1]..s_format("    %d offspring", result.children)
 	end
 	for _, key in ipairs({ "CombinedDPS", "PoisonDPS", "TotalEHP", "PhysicalMaximumHitTaken" }) do
@@ -491,7 +493,11 @@ function TreeTabClass:UpdateOptimization()
 	elseif run.job then
 		local result = run.job:poll()
 		if result.state == "running" then
-			self.controls.optimizeStatus.label = s_format("Searching... %d / %d", result.count, run.budget)
+			local status = s_format("Searching... %d / %d", result.count, run.budget)
+			if result.screened and result.screened > 0 then
+				status = status..s_format("    %d offspring screened", result.screened)
+			end
+			self.controls.optimizeStatus.label = status
 			return
 		end
 		run.job = nil
