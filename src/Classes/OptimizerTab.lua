@@ -64,41 +64,36 @@ local function metricLabel(stat)
 	return stat or "Objective"
 end
 
-local function formatNumber(value, decimals)
-	if type(value) ~= "number" then
-		return "?"
-	end
-	local scale = 10 ^ decimals
-	local rounded = value >= 0 and m_floor(value * scale + 0.5) / scale or -m_floor(-value * scale + 0.5) / scale
-	local sign = rounded < 0 and "-" or ""
-	local fixed = string.format("%." .. decimals .. "f", math.abs(rounded))
-	local integer, fraction = fixed:match("^(%d+)(%.%d*)")
-	if not integer then
-		return sign .. fixed
-	end
-	integer = integer:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-	return sign .. integer .. fraction
-end
-
-local function formatChange(before, after, decimals)
+local function formatChange(before, after, width)
 	if type(after) ~= "number" then
 		return "-"
 	end
-	if type(before) ~= "number" or before == 0 then
-		return formatNumber(after, decimals)
+	local value = formatNumSep(string.format("%.1f", after))
+	if not before or before == 0 then
+		return value
 	end
-	return string.format("%s (%+.2f%%)", formatNumber(after, decimals), (after / before - 1) * 100)
+	local color = after > before and "^x70FF70" or after < before and "^xFF7070" or "^8"
+	local change = string.format("%+.2f%%", (after / before - 1) * 100)
+	local full = value .. "  " .. color .. change
+	if width and DrawStringWidth(16, "VAR", full) > width - 8 then
+		return color .. change
+	end
+	return full
 end
 
-local function formatResists(stats)
-	if not stats then
-		return "-"
+local function wrap(text, width, height)
+	local lines, line = { }, ""
+	for word in text:gmatch("%S+") do
+		local nextLine = line == "" and word or line .. " " .. word
+		if line ~= "" and DrawStringWidth(height, "VAR", nextLine) > width then
+			table.insert(lines, line)
+			line = word
+		else
+			line = nextLine
+		end
 	end
-	local values = { }
-	for _, key in ipairs({ "FireResist", "ColdResist", "LightningResist", "ChaosResist" }) do
-		values[#values + 1] = type(stats[key]) == "number" and formatNumber(stats[key], 0) or "-"
-	end
-	return table.concat(values, "/")
+	table.insert(lines, line)
+	return lines
 end
 
 ---@class OptimizerTab: ControlHost, Control
@@ -118,173 +113,119 @@ function OptimizerTabClass:OptimizerTab(build)
 		return controls.scope:GetSelValueByKey("value") == "local"
 	end
 
-	controls.sectionSettings = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 28, 600, 280 }, "^7Optimizer Settings")
-
-	controls.metricLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 16, 0, 16 }, "^7Metric")
-	controls.metric = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 14, 220, 20 }, metrics, reset, "Stat to maximize.")
-	controls.metric:SelByValue(defaults.metric, "stat")
-
-	controls.minEhpLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 40, 0, 16 }, "^7Min EHP")
-	controls.minEhp = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 38, 120, 20 }, "", nil, "%D", 9, reset)
-	controls.minEhp:SetPlaceholder("Optional")
-	controls.minEhp.tooltipText = "Minimum Total EHP. Leave blank for no minimum."
-
-	controls.budgetLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 64, 0, 16 }, "^7Trial budget")
-	controls.budget = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 62, 100, 20 }, tostring(defaults.budget), nil, "%D", 5, reset)
-	controls.budget.tooltipText = "Total candidate trials. Raise the budget after an evolutionary run to continue from the last result.\nKeep this build, seed and all other settings unchanged. Changing the seed starts fresh."
-	controls.budgetHint = new("LabelControl"):LabelControl({ "LEFT", controls.budget, "RIGHT" }, { 8, 0, 0, 16 }, function()
-		return "^8(1-"..self:BudgetLimit()..", default 120)"
-	end)
-
-	controls.minRefundsLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 88, 0, 16 }, function()
-		return isLocalScope() and "^7Min refunds" or "^8Min refunds"
-	end)
-	controls.minRefunds = new("EditControl"):EditControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 86, 70, 20 }, tostring(defaults.minRefunds), nil, "%D", 2, reset)
-	controls.minRefunds.tooltipText = "Minimum passives to refund (1 to max refunds). Ignored on whole-tree scope."
-	controls.minRefunds.enabled = isLocalScope
-	controls.maxRefundsLabel = new("LabelControl"):LabelControl({ "LEFT", controls.minRefunds, "RIGHT" }, { 28, 0, 0, 16 }, function()
-		return isLocalScope() and "^7Max refunds" or "^8Max refunds"
-	end)
-	controls.maxRefunds = new("EditControl"):EditControl({ "LEFT", controls.maxRefundsLabel, "RIGHT" }, { 8, 0, 70, 20 }, tostring(defaults.maxRefunds), nil, "%D", 2, reset)
-	controls.maxRefunds.tooltipText = "Maximum passives to refund (1-12, default 5). Ignored on whole-tree scope."
-	controls.maxRefunds.enabled = isLocalScope
-
-	controls.travelAttributeLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 112, 0, 16 }, "^7Travel attribute")
-	controls.travelAttribute = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 110, 180, 20 }, attributes, reset, "Attribute used for travel attribute passives on new paths.")
-	controls.travelAttribute:SelByValue(defaults.travelAttribute, "value")
-
-	controls.scopeLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 136, 0, 16 }, "^7Scope")
-	controls.scope = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 134, 190, 20 }, scopes, reset, "Local changes 1-12 shared passives within the refund range. Whole tree can replace any number of shared passives, ignoring min/max refunds, while fixed nodes and weapon-set passives stay protected.")
-	controls.scope:SelByValue(defaults.scope, "value")
-	controls.scopeHint = new("LabelControl"):LabelControl({ "LEFT", controls.scope, "RIGHT" }, { 24, 0, 0, 16 }, function()
-		return isLocalScope() and "^8Refund range 1-12" or "^8Refund limits overridden"
-	end)
-
-	controls.strategyLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 160, 0, 16 }, "^7Strategy")
-	controls.strategy = new("DropDownControl"):DropDownControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 160, 158, 190, 20 }, strategies, reset, "Scan tests a fixed order locally or samples the whole tree.\nEvolution combines and mutates promising trees.\nGuided Evolution uses Bayesian EI to shortlist offspring for PoB.\nBayesian EI weighs expected gains against feasibility.\nCross-entropy favors nodes common to the best trials.\nKernel UCB and Random forest rank candidates with uncertainty.")
-	controls.strategy:SelByValue(defaults.strategy, "value")
-	controls.seedLabel = new("LabelControl"):LabelControl({ "LEFT", controls.strategy, "RIGHT" }, { 24, 0, 0, 16 }, "^7Seed")
-	controls.seed = new("EditControl"):EditControl({ "LEFT", controls.seedLabel, "RIGHT" }, { 8, 0, 120, 20 }, tostring(defaults.seed), nil, "%D", 9, reset)
-	controls.seed.tooltipText = "Random seed (0-999999999, default 7) for whole-tree sampling and learned strategies."
-
-	controls.notes = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionSettings, "TOPLEFT" }, { 12, 192, 0, 16 }, function()
-		local lines
-		if isLocalScope() then
-			lines = {
-				"^7Local changes 1-12 shared passives; travel nodes count toward the total.",
-				"^7Weapon-set passives stay fixed. Only shared points move.",
-				"^7Learned rankings are per run; results are not a guaranteed optimum.",
-				"^7Changing a setting cancels the run or clears the preview.",
-			}
-		else
-			lines = {
-				"^7Whole tree replaces any number of shared passives; refund limits ignored.",
-				"^7Fixed nodes and weapon-set passives stay protected.",
-				"^7Learned rankings are per run; results are not a guaranteed optimum.",
-				"^7Changing a setting cancels the run or clears the preview.",
-			}
-		end
-		return table.concat(lines, "\n")
-	end)
-
-	controls.sectionStatus = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 316, 600, function()
-		return m_max(360, (self.height or 0) - 316 - 8)
-	end }, "^7Optimization")
-	controls.run = new("ButtonControl"):ButtonControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 12, 100, 20 }, function()
-		local treeTab = self.build.treeTab
-		if not treeTab.optimization then
-			return "Run"
-		end
-		return treeTab.optimization.job and "Cancel" or "Dismiss"
-	end, function()
-		self.build.treeTab.controls.optimize:Click()
-	end)
-	controls.run.enabled = function()
-		local treeTab = self.build.treeTab
-		return treeTab.controls.optimize:IsEnabled()
+	controls.sectionSettings = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 10, 18 }, "^7Optimizer Settings")
+	local settings = { "TOPLEFT", controls.sectionSettings, "TOPLEFT" }
+	local function dropdown(key, label, choices, field, tooltip)
+		controls[key.."Label"] = new("LabelControl"):LabelControl(settings, { 0, 0, 0, 16 }, "^7" .. label)
+		controls[key] = new("DropDownControl"):DropDownControl(settings, { 0, 0, 164, 20 }, choices, reset, tooltip)
+		controls[key]:SelByValue(defaults[key], field)
 	end
+	local function number(key, label, digits, tooltip)
+		controls[key.."Label"] = new("LabelControl"):LabelControl(settings, { 0, 0, 0, 16 }, label)
+		controls[key] = new("EditControl"):EditControl(settings, { 0, 0, 118, 20 }, tostring(defaults[key] or ""), nil, "%D", digits, reset)
+		controls[key].tooltipText = tooltip
+	end
+	dropdown("metric", "Metric", metrics, "stat", "Stat to maximize.")
+	dropdown("scope", "Scope", scopes, "value", "Local changes 1-12 shared passives, including travel nodes.\nWhole tree ignores the refund range. Fixed nodes and weapon-set passives stay protected.")
+	dropdown("travelAttribute", "Travel stat", attributes, "value", "Attribute used for travel passives on new paths.")
+	dropdown("strategy", "Strategy", strategies, "value", "Scan tests a fixed order locally or samples the whole tree.\nEvolution combines and mutates promising trees.\nGuided Evolution uses Bayesian EI to shortlist offspring for PoB.\nBayesian EI weighs expected gains against feasibility.\nCross-entropy favors nodes common to the best trials.\nKernel UCB and Random forest rank candidates with uncertainty.")
+	number("minEhp", "^7Min EHP", 9, "Minimum Total EHP. Leave blank for no minimum.")
+	controls.minEhp:SetPlaceholder("Optional")
+	number("budget", "^7Trial budget", 5, function()
+		return "Trials: 1-"..self:BudgetLimit().." (default 120). Raise the budget after an evolutionary run to continue from the last result.\nKeep this build, seed and all other settings unchanged. Changing the seed starts fresh."
+	end)
+	number("seed", "^7Seed", 9, "Random seed (0-999999999, default 7) for whole-tree sampling and learned strategies.")
+	number("minRefunds", function() return isLocalScope() and "^7Min refunds" or "^8Min refunds" end, 2, "Minimum passives to refund (1 to max refunds). Ignored on whole-tree scope.")
+	number("maxRefunds", function() return isLocalScope() and "^7Max refunds" or "^8Max refunds" end, 2, "Maximum passives to refund (1-12, default 5). Ignored on whole-tree scope.")
+	controls.minRefunds.enabled = isLocalScope
+	controls.maxRefunds.enabled = isLocalScope
+	controls.budgetHint = new("LabelControl"):LabelControl({ "LEFT", controls.budget, "RIGHT" }, { 8, 0, 0, 14 }, function()
+		return "^8(1-"..self:BudgetLimit()..")"
+	end)
+	controls.notes = new("LabelControl"):LabelControl({ "BOTTOMLEFT", controls.sectionSettings, "BOTTOMLEFT" }, { 10, -8, 0, 14 }, function()
+		return isLocalScope() and "^8Travel nodes count toward refunds. Weapon-set passives stay fixed." or "^8Whole tree ignores refund limits. Weapon-set passives stay fixed."
+	end)
+
+	local treeTab = self.build.treeTab
+	controls.sectionStatus = new("SectionControl"):SectionControl({ "TOPLEFT", controls.sectionSettings, "BOTTOMLEFT" }, { 0, 18 }, "^7Suggestions")
+	controls.run = new("ButtonControl"):ButtonControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 12, 100, 20 }, function()
+		return treeTab.optimization and treeTab.controls.optimize:GetProperty("label") or "Run"
+	end, function()
+		treeTab.controls.optimize:Click()
+	end)
+	controls.run.enabled = treeTab.controls.optimize.enabled
 	controls.run.tooltipText = function()
-		local treeTab = self.build.treeTab
 		if treeTab.optimization then
-			if treeTab.optimization.job then
-				return "Cancel the running search."
-			end
-			return "Dismiss the preview without changing your tree."
+			return treeTab.optimization.job and "Cancel the running search." or "Dismiss the preview without changing your tree."
 		end
-		if treeTab.optimizeError then
-			return tostring(treeTab.optimizeError)
-		end
-		return "Search for a better passive tree."
+		return treeTab.optimizeError or "Search for a better passive tree.\nChanging a setting cancels the search or clears the preview."
 	end
 
 	controls.viewTree = new("ButtonControl"):ButtonControl({ "LEFT", controls.run, "RIGHT" }, { 8, 0, 100, 20 }, "View Tree", function()
 		self.build.viewMode = "TREE"
 	end)
-	controls.viewTree.tooltipText = function()
-		local treeTab = self.build.treeTab
-		if treeTab.optimization and treeTab.optimization.nodes then
-			return "Open the Tree tab to inspect the selected candidate.\n\n" .. treeTab.optimization.nodes
+	controls.viewTree.tooltipText = "Inspect the selected suggestion on the Tree tab. Green adds a passive; red refunds one."
+	controls.compare = new("ButtonControl"):ButtonControl({ "LEFT", controls.viewTree, "RIGHT" }, { 8, 0, 124, 20 }, "Add & Compare", function()
+		treeTab.controls.optimizeImport:Click()
+		if treeTab.optimizerComparison then
+			self.build.viewMode = "TREE"
 		end
-		return "Open the Tree tab to inspect the tree and optimization preview."
-	end
-
-	controls.status = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 40, 0, 16 }, function()
-		local treeTab = self.build.treeTab
-		local status = treeTab.controls.optimizeStatus.label
-		if treeTab.optimizeError then
-			return status == "" and treeTab.optimizeError or status:gsub("hover Optimize", "hover Run")
-		end
-		return status
 	end)
-
-	local treeTab = self.build.treeTab
-	controls.resultsLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 62, 0, 16 }, function()
-		local run = treeTab.optimization
-		if run and run.trialSummary and run.trialSummary ~= "" then
-			return "^7Ranked candidates (click to preview)    ^8" .. run.trialSummary
-		end
-		return "^7Ranked candidates (click to preview)"
+	controls.compare.shown = treeTab.controls.optimizeImport.shown
+	controls.compare.tooltipText = treeTab.controls.optimizeImport.tooltipText
+	controls.copy = new("ButtonControl"):ButtonControl({ "LEFT", controls.compare, "RIGHT" }, { 8, 0, 84, 20 }, "Copy", function()
+		Copy(controls.details:GetProperty("label"))
 	end)
-	controls.results = new("ListControl"):ListControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 82, 576, 102 }, 16, "VERTICAL", false, { })
-	controls.results.colLabels = true
-	controls.results.showRowSeparators = true
-	controls.results.defaultText = "Run the optimizer to see ranked candidates."
-	controls.results.colList = {
-		{ width = 24, label = "#" },
-		{ width = 174, label = function()
-			local run = treeTab.optimization
-			return run and metricLabel(run.metric) or "Objective"
-		end },
-		{ width = 174, label = "Total EHP" },
-		{ width = 108, label = "Resists F/C/L/Ch" },
-		{ width = 76, label = "Passives" },
+	controls.copy.shown = controls.compare.shown
+	controls.copy.tooltipText = "Copy the selected suggestion's stats and passive changes (Ctrl+C)."
+
+	local panel = { "TOPLEFT", controls.sectionStatus, "TOPLEFT" }
+	controls.resultsLabel = new("LabelControl"):LabelControl(panel, { 12, 40, 0, 16 }, "")
+	controls.results = new("ListControl"):ListControl(panel, { 12, 62 }, 20, "VERTICAL", false, { })
+	local results = controls.results
+	results.shown = false
+	results.colLabels = true
+	results.showRowSeparators = true
+	results.colList = {
+		{ label = "#" },
+		{ label = function() return metricLabel(treeTab.optimization.metric) end },
+		{ label = function() return treeTab.optimization.metric == "TotalEHP" and "Phys max hit" or "Total EHP" end },
+		{ label = "Resists F/C/L/Ch" },
+		{ label = "Passives" },
 	}
-	controls.results.GetRowValue = function(list, column, index, value)
+	results.GetRowValue = function(list, column, index, value)
 		local run = treeTab.optimization
-		local stats = value.stats or { }
-		local baseline = run and run.baseline or { }
+		local stats, baseline = value.stats, run.baseline
 		if column == 1 then
-			return tostring(index)
+			return " " .. index
 		elseif column == 2 then
-			local metric = run and run.metric
-			return formatChange(baseline[metric], stats[metric] or value.value, 1)
+			return " " .. formatChange(baseline[run.metric] or run.before, stats[run.metric] or value.value, list.colList[column].width)
 		elseif column == 3 then
-			return formatChange(baseline.TotalEHP, stats.TotalEHP, 1)
+			local key = run.metric == "TotalEHP" and "PhysicalMaximumHitTaken" or "TotalEHP"
+			return " " .. formatChange(baseline[key], stats[key], list.colList[column].width)
 		elseif column == 4 then
-			return formatResists(stats)
-		elseif column == 5 then
-			local remove = value.remove and #value.remove or 0
-			local add = value.add and #value.add or 0
-			return string.format("-%d / +%d", remove, add)
+			return string.format(" %s/%s/%s/%s", stats.FireResist or "-", stats.ColdResist or "-", stats.LightningResist or "-", stats.ChaosResist or "-")
+		else
+			return string.format(" ^xFF7070-%d   ^x70FF70+%d", value.refundCount or #value.remove, value.addCount or #value.add)
 		end
-		return ""
 	end
-	controls.results.OnSelect = function(list, index, value)
-		self.build.treeTab:SelectOptimizationCandidate(index)
+	results.OnSelect = function(list, index)
+		treeTab:SelectOptimizationCandidate(index)
 	end
-	controls.details = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 194, 0, 16 }, function()
-		return self.build.treeTab:GetOptimizationDetails() or ""
-	end)
+	results.OnSelCopy = controls.copy.onClick
+
+	controls.passiveTab = new("ButtonControl"):ButtonControl(panel, { 12, 0, 152, 20 }, "Passive changes", function() self.showStats = false end)
+	controls.statTab = new("ButtonControl"):ButtonControl({ "LEFT", controls.passiveTab, "RIGHT" }, { 6, 0, 112, 20 }, "Compare stats", function() self.showStats = true end)
+	controls.passiveTab.locked = function() return not self.showStats end
+	controls.statTab.locked = function() return self.showStats end
+	controls.passives = new("TextListControl"):TextListControl(panel, { 12, 0 }, { { x = 8, align = "LEFT" } })
+	controls.details = new("TextListControl"):TextListControl(panel, { 12, 0 })
+	controls.passiveTab.shown, controls.passives.shown, controls.details.shown = false, false, false
+	controls.details.label = function() return treeTab:GetOptimizationDetails() end
+	for index, title in ipairs({ "Stat", "Current", "Suggested", "Change" }) do
+		local point = index == 1 and "BOTTOMLEFT" or "BOTTOMRIGHT"
+		controls["heading"..index] = new("LabelControl"):LabelControl({ point, controls.details, "TOPLEFT" }, { 0, -3, 0, 16 }, "^xE6C283" .. title)
+	end
 	return self
 end
 
@@ -307,31 +248,173 @@ function OptimizerTabClass:GetSettings()
 	return metric, budget, minEhp, maxRefunds, travelAttribute, minRefunds, scope, strategy, seed
 end
 
-function OptimizerTabClass:Draw(viewPort, inputEvents)
-	self.x = viewPort.x
-	self.y = viewPort.y
-	self.width = viewPort.width
-	self.height = viewPort.height
+local wideSettings = {
+	{ "metric", "scope", "strategy" },
+	{ "travelAttribute", "minRefunds", "maxRefunds" },
+	{ "minEhp", "budget", "seed" },
+}
+local compactSettings = {
+	{ "metric", "scope", "travelAttribute", "strategy" },
+	{ "minEhp", "minRefunds", "maxRefunds", "budget", "seed" },
+}
 
+function OptimizerTabClass:LayoutSettings()
+	local controls = self.controls
+	local wide = self.width >= 820
+	local columns = wide and wideSettings or compactSettings
+	local width = m_min(self.width, 1120) - 20
+	controls.sectionSettings.x = m_floor((self.width - width) / 2)
+	local spacing = m_floor((width - 20) / #columns)
+	controls.sectionSettings.width = width
+	controls.sectionSettings.height = wide and 118 or 172
+	controls.budgetHint.shown = spacing >= 294
+	for column, keys in ipairs(columns) do
+		local x = 10 + (column - 1) * (spacing + (wide and 0 or 24))
+		for row, key in ipairs(keys) do
+			local y = 16 + (row - 1) * 26
+			local label = controls[key.."Label"]
+			label.x, label.y = x, y + 2
+			controls[key].x, controls[key].y = x + (wide and 96 or column == 1 and 72 or 82), y
+		end
+	end
+	controls.sectionStatus.width = width
+	self.panelHeight = self.height - controls.sectionSettings.height - 46
+end
+
+local function passiveRows(candidate, width)
+	local rows = { }
+	local function group(action, count, names)
+		table.insert(rows, { action .. "  (" .. count .. ")", height = 20 })
+		for _, name in ipairs(names) do
+			for index, line in ipairs(wrap(name, width - 62, 17)) do
+				table.insert(rows, { "^7" .. line, height = 17, x = index == 1 and 20 or 30 })
+			end
+		end
+	end
+	group("^xFF7070Refund", candidate.refundCount, candidate.refunds)
+	table.insert(rows, { height = 6 })
+	group("^x70FF70Allocate", candidate.addCount, candidate.additions)
+	return rows
+end
+
+local function fitStatRows(rows, columns)
+	for _, row in ipairs(rows) do
+		if row[2] then
+			local function fits(height)
+				local label = DrawStringWidth(height, "VAR", row[1])
+				return label + DrawStringWidth(height, "VAR", row[2]) <= columns[2].x - columns[1].x - 8
+					and DrawStringWidth(height, "VAR", row[3]) <= columns[3].x - columns[2].x - 8
+					and DrawStringWidth(height, "VAR", row[4]) <= columns[4].x - columns[3].x - 8
+			end
+			row.height = fits(16) and 16 or fits(14) and 14 or 12
+		end
+	end
+end
+
+function OptimizerTabClass:LayoutSuggestions(resized)
+	local controls = self.controls
 	local treeTab = self.build.treeTab
-	treeTab:PollOptimization()
 	local run = treeTab.optimization
-	local results = self.controls.results
-	local rows = treeTab:GetOptimizationCandidates()
+	local rows = run and run.candidates
+	local candidate = rows and rows[run.candidateIndex]
+	local results, passives, details = controls.results, controls.passives, controls.details
+	local width = controls.sectionStatus.width - 24
+	local split = width >= 760
+	local status = treeTab.controls.optimizeStatus.label
+	if candidate then
+		results.selIndex, results.selValue = run.candidateIndex, candidate
+	end
+	if not resized and self.candidate == candidate and self.lastStatus == status and self.lastShowStats == self.showStats then
+		return
+	end
+	self.lastStatus, self.lastShowStats = status, self.showStats
+	if candidate then
+		status = "^xE6C283Preview #" .. run.candidateIndex .. ": ^7" .. run.trialSummary
+	elseif treeTab.optimizeError then
+		status = status:gsub("hover Optimize", "hover Run")
+	elseif status == "" then
+		status = "Run the optimizer to see ranked suggestions."
+	end
+	local lines = wrap(status, width, 16)
+	controls.resultsLabel.label = table.concat(lines, "\n")
+	controls.sectionStatus.height = candidate and self.panelHeight or 52 + 16 * #lines
+	results.shown = candidate ~= nil
+	controls.passiveTab.shown = candidate ~= nil and not split
+	passives.shown = candidate ~= nil and (split or not self.showStats)
+	details.shown = candidate ~= nil and (split or self.showStats)
+	if not candidate then
+		results.list, results.selIndex, results.selValue = { }, nil, nil
+		passives.list, details.list = { }, { }
+		self.candidate = nil
+		return
+	end
 	if results.list ~= rows then
 		results.list = rows
-		results.selValue = nil
-		results.selIndex = nil
 		results.controls.scrollBarV.offset = 0
 	end
-	if run and run.candidateIndex and rows[run.candidateIndex] then
-		results.selIndex = run.candidateIndex
-		results.selValue = rows[run.candidateIndex]
-	else
-		results.selIndex = nil
-		results.selValue = nil
+	results.y = 46 + #lines * 16
+	results.width = width
+	local space = controls.sectionStatus.height - results.y
+	local visibleRows = m_min(#rows, m_max(1, m_floor((space - 156) / results.rowHeight)))
+	results.height = 22 + visibleRows * results.rowHeight
+	local columns = results.colList
+	columns[1].width, columns[4].width, columns[5].width = 28, 126, 82
+	local available = results:GetRowRegion().width - columns[1].width - columns[4].width - columns[5].width
+	columns[2].width = m_floor(available * 0.55)
+	columns[3].width = available - columns[2].width
+
+	controls.passiveTab.y = results.y + results.height + 10
+	local y = controls.passiveTab.y + (split and 0 or 26)
+	passives.y, details.y = y, y + 20
+	passives.height = controls.sectionStatus.height - y - 12
+	details.height = passives.height - 20
+	local passiveWidth = split and m_floor(width * 0.37) or width
+	details.x = split and 12 + passiveWidth + 12 or 12
+	details.width = width - (details.x - 12)
+	local right = details.width - 28
+	details.columns = {
+		{ x = 8, align = "LEFT" },
+		{ x = m_floor(right * 0.56), align = "RIGHT_X" },
+		{ x = m_floor(right * 0.81), align = "RIGHT_X" },
+		{ x = right, align = "RIGHT_X" },
+	}
+	for index, column in ipairs(details.columns) do
+		controls["heading"..index].x = column.x + 2
+	end
+	if self.candidate ~= candidate or passives.width ~= passiveWidth then
+		passives.width = passiveWidth
+		passives.list = passiveRows(candidate, passiveWidth)
+		passives.controls.scrollBar.offset = 0
+	end
+	if self.candidate ~= candidate or resized then
+		fitStatRows(candidate.rows, details.columns)
+	end
+	if self.candidate ~= candidate then
+		self.candidate = candidate
+		details.list = candidate.rows
+		details.controls.scrollBar.offset = 0
+	end
+end
+
+function OptimizerTabClass:Draw(viewPort, inputEvents)
+	local resized = self.width ~= viewPort.width or self.height ~= viewPort.height
+	self.x, self.y = viewPort.x, viewPort.y
+	self.width, self.height = viewPort.width, viewPort.height
+	self.build.treeTab:PollOptimization()
+	if resized then
+		self:LayoutSettings()
+	end
+	self:LayoutSuggestions(resized)
+	for _, event in ipairs(inputEvents) do
+		if (event.key == "WHEELUP" or event.key == "WHEELDOWN") and not (self.selControl and self.selControl.dropped) then
+			local target = self:GetMouseOverControl()
+			if target == self.controls.results or target == self.controls.passives or target == self.controls.details then
+				self:SelectControl(target)
+			end
+		end
 	end
 	self:ProcessControlsInput(inputEvents, viewPort)
+	self:LayoutSuggestions()
 	main:DrawBackground(viewPort)
 	self:DrawControls(viewPort)
 end
