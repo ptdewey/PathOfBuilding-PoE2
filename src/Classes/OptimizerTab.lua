@@ -55,6 +55,52 @@ local function clampInteger(value, default, lower, upper)
 	return m_max(lower, m_min(upper, m_floor(number)))
 end
 
+local function metricLabel(stat)
+	for _, metric in ipairs(metrics) do
+		if metric.stat == stat then
+			return metric.label
+		end
+	end
+	return stat or "Objective"
+end
+
+local function formatNumber(value, decimals)
+	if type(value) ~= "number" then
+		return "?"
+	end
+	local scale = 10 ^ decimals
+	local rounded = value >= 0 and m_floor(value * scale + 0.5) / scale or -m_floor(-value * scale + 0.5) / scale
+	local sign = rounded < 0 and "-" or ""
+	local fixed = string.format("%." .. decimals .. "f", math.abs(rounded))
+	local integer, fraction = fixed:match("^(%d+)(%.%d*)")
+	if not integer then
+		return sign .. fixed
+	end
+	integer = integer:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return sign .. integer .. fraction
+end
+
+local function formatChange(before, after, decimals)
+	if type(after) ~= "number" then
+		return "-"
+	end
+	if type(before) ~= "number" or before == 0 then
+		return formatNumber(after, decimals)
+	end
+	return string.format("%s (%+.2f%%)", formatNumber(after, decimals), (after / before - 1) * 100)
+end
+
+local function formatResists(stats)
+	if not stats then
+		return "-"
+	end
+	local values = { }
+	for _, key in ipairs({ "FireResist", "ColdResist", "LightningResist", "ChaosResist" }) do
+		values[#values + 1] = type(stats[key]) == "number" and formatNumber(stats[key], 0) or "-"
+	end
+	return table.concat(values, "/")
+end
+
 ---@class OptimizerTab: ControlHost, Control
 local OptimizerTabClass = newClass("OptimizerTab", "ControlHost", "Control")
 
@@ -141,8 +187,10 @@ function OptimizerTabClass:OptimizerTab(build)
 		return table.concat(lines, "\n")
 	end)
 
-	controls.sectionStatus = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 332, 600, 208 }, "^7Optimization")
-	controls.run = new("ButtonControl"):ButtonControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 16, 100, 20 }, function()
+	controls.sectionStatus = new("SectionControl"):SectionControl({ "TOPLEFT", self, "TOPLEFT" }, { 12, 316, 600, function()
+		return m_max(360, (self.height or 0) - 316 - 8)
+	end }, "^7Optimization")
+	controls.run = new("ButtonControl"):ButtonControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 12, 100, 20 }, function()
 		local treeTab = self.build.treeTab
 		if not treeTab.optimization then
 			return "Run"
@@ -172,9 +220,15 @@ function OptimizerTabClass:OptimizerTab(build)
 	controls.viewTree = new("ButtonControl"):ButtonControl({ "LEFT", controls.run, "RIGHT" }, { 8, 0, 100, 20 }, "View Tree", function()
 		self.build.viewMode = "TREE"
 	end)
-	controls.viewTree.tooltipText = "Open the Tree tab to inspect the tree and optimization preview."
+	controls.viewTree.tooltipText = function()
+		local treeTab = self.build.treeTab
+		if treeTab.optimization and treeTab.optimization.nodes then
+			return "Open the Tree tab to inspect the selected candidate.\n\n" .. treeTab.optimization.nodes
+		end
+		return "Open the Tree tab to inspect the tree and optimization preview."
+	end
 
-	controls.status = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 44, 500, 16 }, function()
+	controls.status = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 40, 0, 16 }, function()
 		local treeTab = self.build.treeTab
 		local status = treeTab.controls.optimizeStatus.label
 		if treeTab.optimizeError then
@@ -182,7 +236,55 @@ function OptimizerTabClass:OptimizerTab(build)
 		end
 		return status
 	end)
-	controls.details = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 68, 0, 16 }, "")
+
+	local treeTab = self.build.treeTab
+	controls.resultsLabel = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 62, 0, 16 }, function()
+		local run = treeTab.optimization
+		if run and run.trialSummary and run.trialSummary ~= "" then
+			return "^7Ranked candidates (click to preview)    ^8" .. run.trialSummary
+		end
+		return "^7Ranked candidates (click to preview)"
+	end)
+	controls.results = new("ListControl"):ListControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 82, 576, 102 }, 16, "VERTICAL", false, { })
+	controls.results.colLabels = true
+	controls.results.showRowSeparators = true
+	controls.results.defaultText = "Run the optimizer to see ranked candidates."
+	controls.results.colList = {
+		{ width = 24, label = "#" },
+		{ width = 174, label = function()
+			local run = treeTab.optimization
+			return run and metricLabel(run.metric) or "Objective"
+		end },
+		{ width = 174, label = "Total EHP" },
+		{ width = 108, label = "Resists F/C/L/Ch" },
+		{ width = 76, label = "Passives" },
+	}
+	controls.results.GetRowValue = function(list, column, index, value)
+		local run = treeTab.optimization
+		local stats = value.stats or { }
+		local baseline = run and run.baseline or { }
+		if column == 1 then
+			return tostring(index)
+		elseif column == 2 then
+			local metric = run and run.metric
+			return formatChange(baseline[metric], stats[metric] or value.value, 1)
+		elseif column == 3 then
+			return formatChange(baseline.TotalEHP, stats.TotalEHP, 1)
+		elseif column == 4 then
+			return formatResists(stats)
+		elseif column == 5 then
+			local remove = value.remove and #value.remove or 0
+			local add = value.add and #value.add or 0
+			return string.format("-%d / +%d", remove, add)
+		end
+		return ""
+	end
+	controls.results.OnSelect = function(list, index, value)
+		self.build.treeTab:SelectOptimizationCandidate(index)
+	end
+	controls.details = new("LabelControl"):LabelControl({ "TOPLEFT", controls.sectionStatus, "TOPLEFT" }, { 12, 194, 0, 16 }, function()
+		return self.build.treeTab:GetOptimizationDetails() or ""
+	end)
 	return self
 end
 
@@ -213,8 +315,22 @@ function OptimizerTabClass:Draw(viewPort, inputEvents)
 
 	local treeTab = self.build.treeTab
 	treeTab:PollOptimization()
-	self.controls.details.label = treeTab:GetOptimizationDetails()
-
+	local run = treeTab.optimization
+	local results = self.controls.results
+	local rows = treeTab:GetOptimizationCandidates()
+	if results.list ~= rows then
+		results.list = rows
+		results.selValue = nil
+		results.selIndex = nil
+		results.controls.scrollBarV.offset = 0
+	end
+	if run and run.candidateIndex and rows[run.candidateIndex] then
+		results.selIndex = run.candidateIndex
+		results.selValue = rows[run.candidateIndex]
+	else
+		results.selIndex = nil
+		results.selValue = nil
+	end
 	self:ProcessControlsInput(inputEvents, viewPort)
 	main:DrawBackground(viewPort)
 	self:DrawControls(viewPort)

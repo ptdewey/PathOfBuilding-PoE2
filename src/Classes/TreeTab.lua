@@ -373,31 +373,149 @@ local function changedPassives(source, other)
 	return names, total
 end
 
-local function describeSwap(original, proposed, result)
+local function formatNumber(value, decimals)
+	if type(value) ~= "number" then
+		return "?"
+	end
+	local scale = 10 ^ decimals
+	local rounded = value >= 0 and m_floor(value * scale + 0.5) / scale or -m_floor(-value * scale + 0.5) / scale
+	local sign = rounded < 0 and "-" or ""
+	local fixed = s_format("%." .. decimals .. "f", math.abs(rounded))
+	local integer, fraction = fixed:match("^(%d+)(%.%d*)")
+	if not integer then
+		return sign .. fixed
+	end
+	integer = integer:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return sign .. integer .. fraction
+end
+
+local function roundDelta(value)
+	return value >= 0 and m_floor(value + 0.5) or -m_floor(-value + 0.5)
+end
+
+local function formatNameList(names, color, label)
+	local text = t_concat(names, ", ")
+	if #text > 78 then
+		text = text:sub(1, 75) .. "..."
+	end
+	return s_format("%s%s %d: ^7%s", color, label, #names, text)
+end
+
+local function describeCandidate(original, proposed, candidate, baseline, metric)
 	local refunds, refundCount = changedPassives(original, proposed)
 	local additions, addCount = changedPassives(proposed, original)
-	local lines = { s_format("%d trials    %d multi-point    %d over 12 points", result.count, result.routed or 0, result.large or 0) }
-	if result.screened and result.screened > 0 then
-		lines[1] = s_format("%d trials    %d over 12 points    %d offspring tested / %d screened", result.count, result.large, result.children, result.screened)
-	elseif result.children and result.children > 0 then
-		lines[1] = lines[1]..s_format("    %d offspring", result.children)
+	local stats = candidate.stats or {}
+	baseline = baseline or {}
+	local function before(key) return baseline[key] end
+	local function after(key) return stats[key] end
+	local lines = { }
+
+	local metricBefore, metricAfter = before(metric), after(metric)
+	if type(metricAfter) ~= "number" then
+		metricAfter = candidate.value
 	end
-	for _, key in ipairs({ "CombinedDPS", "AverageDamage", "PoisonDPS", "Minion.CombinedDPS", "TotalEHP", "PhysicalMaximumHitTaken" }) do
-		local values = result.deltas and result.deltas[key]
-		if values then
-			local change = values[1] ~= 0 and s_format(" (%+.2f%%)", (values[2] / values[1] - 1) * 100) or ""
-			t_insert(lines, s_format("%s: %.7g -> %.7g%s", optimizerMetrics[key], values[1], values[2], change))
+	if type(metricBefore) == "number" and type(metricAfter) == "number" and metricBefore ~= 0 then
+		lines[#lines + 1] = s_format("^7%s: %s -> %s (%+.2f%%)",
+			optimizerMetrics[metric] or metric,
+			formatNumber(metricBefore, 1), formatNumber(metricAfter, 1),
+			(metricAfter / metricBefore - 1) * 100)
+	end
+
+	local ehpBefore, ehpAfter = before("TotalEHP"), after("TotalEHP")
+	local physBefore, physAfter = before("PhysicalMaximumHitTaken"), after("PhysicalMaximumHitTaken")
+	local hasPhys = type(physBefore) == "number" and type(physAfter) == "number" and physBefore ~= 0
+	if metric ~= "TotalEHP" and type(ehpBefore) == "number" and type(ehpAfter) == "number" and ehpBefore ~= 0 then
+		local line = s_format("^7Total EHP: %s -> %s (%+.2f%%)",
+			formatNumber(ehpBefore, 1), formatNumber(ehpAfter, 1), (ehpAfter / ehpBefore - 1) * 100)
+		if hasPhys then
+			line = line .. s_format("    ^7Phys hit: %s -> %s (%+.2f%%)",
+				formatNumber(physBefore, 1), formatNumber(physAfter, 1), (physAfter / physBefore - 1) * 100)
+		end
+		lines[#lines + 1] = line
+	elseif metric == "TotalEHP" and hasPhys then
+		lines[#lines + 1] = s_format("^7Phys hit: %s -> %s (%+.2f%%)",
+			formatNumber(physBefore, 1), formatNumber(physAfter, 1), (physAfter / physBefore - 1) * 100)
+	end
+
+	local resistParts = { }
+	for _, entry in ipairs({
+		{ "FireResist", "Fire" }, { "ColdResist", "Cold" },
+		{ "LightningResist", "Light" }, { "ChaosResist", "Chaos" },
+	}) do
+		local b, a = before(entry[1]), after(entry[1])
+		if type(b) == "number" and type(a) == "number" then
+			resistParts[#resistParts + 1] = s_format("%s %s -> %s (%+d)",
+				entry[2], formatNumber(b, 0), formatNumber(a, 0), roundDelta(a - b))
 		end
 	end
-	local function list(names, color)
-		local text = t_concat(names, ", ")
-		if #text > 55 then text = text:sub(1, 52).."..." end
-		t_insert(lines, color..text)
+	if resistParts[1] then
+		local line = "^7Resists: " .. resistParts[1]
+		if resistParts[2] then line = line .. ", " .. resistParts[2] end
+		lines[#lines + 1] = line
 	end
-	list(refunds, "^xFF7070- ")
-	list(additions, "^x70FF70+ ")
-	return s_format("^xFF7070Refund %d    ^x70FF70Allocate %d", refundCount, addCount), t_concat(lines, "\n"),
-		"^xFF7070Refund\n- "..t_concat(refunds, "\n- ").."\n^x70FF70Allocate\n+ "..t_concat(additions, "\n+ ")
+	if resistParts[3] then
+		local line = "^7         " .. resistParts[3]
+		if resistParts[4] then line = line .. ", " .. resistParts[4] end
+		lines[#lines + 1] = line
+	end
+
+	local resourceParts = { }
+	for _, entry in ipairs({
+		{ "SpiritUnreserved", "Spirit" }, { "LifeUnreserved", "Life" }, { "ManaUnreserved", "Mana" },
+	}) do
+		local b, a = before(entry[1]), after(entry[1])
+		if type(b) == "number" and type(a) == "number" then
+			resourceParts[#resourceParts + 1] = s_format("%s %s -> %s (%+d)",
+				entry[2], formatNumber(b, 0), formatNumber(a, 0), roundDelta(a - b))
+		end
+	end
+	if resourceParts[1] then
+		lines[#lines + 1] = "^7Unreserved: " .. t_concat(resourceParts, ", ")
+	end
+
+	local attrParts, reqParts, marginParts = { }, { }, { }
+	for _, entry in ipairs({ { "Str", "ReqStr", "Str" }, { "Dex", "ReqDex", "Dex" }, { "Int", "ReqInt", "Int" } }) do
+		local b, a = before(entry[1]), after(entry[1])
+		if type(b) == "number" and type(a) == "number" then
+			attrParts[#attrParts + 1] = s_format("%s %s -> %s", entry[3], formatNumber(b, 0), formatNumber(a, 0))
+		end
+		local rb, ra = before(entry[2]), after(entry[2])
+		if type(rb) == "number" and type(ra) == "number" then
+			reqParts[#reqParts + 1] = s_format("%s %s -> %s", entry[3], formatNumber(rb, 0), formatNumber(ra, 0))
+		end
+		if type(b) == "number" and type(a) == "number" and type(rb) == "number" and type(ra) == "number" then
+			marginParts[#marginParts + 1] = s_format("%+d -> %+d", roundDelta(b - rb), roundDelta(a - ra))
+		end
+	end
+	if attrParts[1] then
+		lines[#lines + 1] = "^7Attributes: " .. t_concat(attrParts, ", ")
+	end
+	if reqParts[1] then
+		lines[#lines + 1] = "^7Requirements: " .. t_concat(reqParts, ", ")
+	end
+	if marginParts[1] then
+		lines[#lines + 1] = "^7Margins: " .. t_concat(marginParts, ", ")
+	end
+
+	if refundCount > 0 then
+		lines[#lines + 1] = formatNameList(refunds, "^xFF7070", "Refund")
+	end
+	if addCount > 0 then
+		lines[#lines + 1] = formatNameList(additions, "^x70FF70", "Allocate")
+	end
+	if refundCount == 0 and addCount == 0 then
+		lines[#lines + 1] = "^7No passive changes"
+	end
+
+	local function fullList(names, label, color)
+		if #names == 0 then
+			return color .. label .. "\n- (none)"
+		end
+		return color .. label .. "\n- " .. t_concat(names, "\n- ")
+	end
+	local summary = s_format("^xFF7070Refund %d    ^x70FF70Allocate %d", refundCount, addCount)
+	local nodes = fullList(refunds, "Refund", "^xFF7070") .. "\n" .. fullList(additions, "Allocate", "^x70FF70")
+	return summary, t_concat(lines, "\n"), nodes
 end
 
 function TreeTabClass:GetOptimizationDetails()
@@ -514,16 +632,50 @@ function TreeTabClass:UpdateOptimization()
 		if result.state == "done" then
 			local scores = result.before and result.after and s_format("%.7g -> %.7g", result.before, result.after)
 			if result.xml and scores and result.after > result.before then
-				local ok, spec = pcall(loadOptimizedSpec, self.build, result.xml)
-				if not ok then
-					self:CancelOptimization("Preview failed", spec)
-					return
+				local candidates = { }
+				for _, raw in ipairs(result.candidates or { }) do
+					if raw.xml and raw.stats then
+						candidates[#candidates + 1] = {
+							xml = raw.xml,
+							stats = raw.stats,
+							remove = raw.remove or { },
+							add = raw.add or { },
+							value = raw.value,
+						}
+					end
 				end
-				run.preview = spec
-				local summary
-				summary, self.optimizerDetails, run.nodes = describeSwap(self.build.spec, spec, result)
-				local reused = result.reused and result.reused > 0 and s_format("    ^7%d reused", result.reused) or ""
-				self.controls.optimizeStatus.label = optimizerMetrics[run.metric]..": "..scores.."    "..summary..reused
+				local baseline = result.baseline or { }
+				if #candidates == 0 then
+					local stats, fallbackBaseline = { }, { }
+					for key, values in pairs(result.deltas or { }) do
+						fallbackBaseline[key] = values[1]
+						stats[key] = values[2]
+					end
+					stats[run.metric] = result.after
+					fallbackBaseline[run.metric] = result.before
+					baseline = fallbackBaseline
+					candidates[1] = { xml = result.xml, stats = stats, remove = { }, add = { }, value = result.after }
+				end
+				run.candidates = candidates
+				run.baseline = baseline
+				run.before = result.before
+				local trialParts = { s_format("%d trials", result.count or 0) }
+				if (result.routed or 0) > 0 then
+					t_insert(trialParts, s_format("%d multi-point", result.routed))
+				end
+				if (result.large or 0) > 0 then
+					t_insert(trialParts, s_format("%d over 12", result.large))
+				end
+				if (result.screened or 0) > 0 then
+					t_insert(trialParts, s_format("%d tested / %d screened", result.children or 0, result.screened))
+				elseif (result.children or 0) > 0 then
+					t_insert(trialParts, s_format("%d offspring", result.children))
+				end
+				run.trialSummary = t_concat(trialParts, ", ")
+				run.reusedText = result.reused and result.reused > 0 and s_format("    ^7%d reused", result.reused) or ""
+				run.preview = nil
+				run.candidateIndex = 0
+				self:SelectOptimizationCandidate(1)
 			elseif result.count == 0 then
 				self:CancelOptimization("No swaps found in this range")
 			elseif not scores then
@@ -537,6 +689,42 @@ function TreeTabClass:UpdateOptimization()
 			self:CancelOptimization("Search failed", result.error)
 		end
 	end
+end
+
+function TreeTabClass:GetOptimizationCandidates()
+	return self.optimization and self.optimization.candidates or { }
+end
+
+function TreeTabClass:SelectOptimizationCandidate(index)
+	local run = self.optimization
+	if not run or not run.candidates then
+		return
+	end
+	local candidate = run.candidates[index]
+	if not candidate then
+		return
+	end
+	if not candidate.spec then
+		local ok, spec = pcall(loadOptimizedSpec, self.build, candidate.xml)
+		if not ok then
+			self:CancelOptimization("Preview failed", spec)
+			return
+		end
+		candidate.spec = spec
+	end
+	run.candidateIndex = index
+	run.preview = candidate.spec
+	if not candidate.described then
+		candidate.summary, candidate.details, candidate.nodes = describeCandidate(
+			self.build.spec, candidate.spec, candidate, run.baseline, run.metric)
+		candidate.described = true
+	end
+	self.optimizerDetails = candidate.details
+	run.nodes = candidate.nodes
+	local metricAfter = candidate.stats and candidate.stats[run.metric] or candidate.value or 0
+	local scores = s_format("%.7g -> %.7g", run.before, metricAfter)
+	self.controls.optimizeStatus.label = optimizerMetrics[run.metric] .. ": " .. scores .. "    "
+		.. candidate.summary .. "    #" .. index .. "/" .. #run.candidates .. (run.reusedText or "")
 end
 
 function TreeTabClass:ImportOptimization()
