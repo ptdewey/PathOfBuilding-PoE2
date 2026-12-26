@@ -13,6 +13,7 @@ local m_max = math.max
 local m_floor = math.floor
 local m_abs = math.abs
 local s_format = string.format
+local nativeOptimizer = prerequire("poe2opt")
 local function firstToUpper(str)
 	return (str:gsub("^%l", string.upper))
 end
@@ -355,6 +356,11 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 	end)
 	self.controls.modeOptimizer.locked = function() return self.viewMode == "OPTIMIZER" end
 	self.controls.modeOptimizer.shown = function() return self.optimizerTab ~= nil end
+	self.controls.modeGear = new("ButtonControl"):ButtonControl({ "LEFT", self.controls.modeOptimizer, "RIGHT" }, { 4, 0, 60, 20 }, "Gear", function()
+		self.viewMode = "GEAR"
+	end)
+	self.controls.modeGear.locked = function() return self.viewMode == "GEAR" end
+	self.controls.modeGear.shown = function() return self.gearTab ~= nil end
 	-- Skills
 	self.controls.mainSkillLabel = new("LabelControl"):LabelControl({ "TOPLEFT", self.anchorSideBar, "TOPLEFT" }, { 0, 80, 300, 16 }, "^7Main Skill:")
 	self.controls.mainSocketGroup = new("DropDownControl"):DropDownControl({ "TOPLEFT", self.controls.mainSkillLabel, "BOTTOMLEFT" }, { 0, 2, 300, 18 }, nil, function(index, value)
@@ -537,7 +543,14 @@ function buildMode:Init(dbFileName, buildName, buildXML, convertBuild, importLin
 	-- ensure that we don't refer to outdated calc tab sections
 	self.breakdownIndex = nil
 	self.compareTab = new("CompareTab"):CompareTab(self)
+	self.gearTab = nil
+	if nativeOptimizer and nativeOptimizer.gear then
+		self.gearTab = new("GearTab"):GearTab(self)
+	end
 	if self.viewMode == "OPTIMIZER" and not self.optimizerTab then
+		self.viewMode = "TREE"
+	end
+	if self.viewMode == "GEAR" and not self.gearTab then
 		self.viewMode = "TREE"
 	end
 	-- Used for pinned calculation panes
@@ -1201,7 +1214,7 @@ end
 function buildMode:Save(xml)
 	xml.attrib = {
 		targetVersion = self.targetVersion,
-		viewMode = self.viewMode == "OPTIMIZER" and "TREE" or self.viewMode,
+		viewMode = (self.viewMode == "OPTIMIZER" or self.viewMode == "GEAR") and "TREE" or self.viewMode,
 		level = tostring(self.characterLevel),
 		className = self.spec.curClassName,
 		ascendClassName = self.spec.curAscendClassName,
@@ -1464,6 +1477,8 @@ function buildMode:OnFrame(inputEvents)
 		self.compareTab:Draw(tabViewPort, inputEvents)
 	elseif self.viewMode == "OPTIMIZER" and self.optimizerTab then
 		self.optimizerTab:Draw(tabViewPort, inputEvents)
+	elseif self.viewMode == "GEAR" and self.gearTab then
+		self.gearTab:Draw(tabViewPort, inputEvents)
 	end
 
 	-- Draw overlay panes on top of all tab content (last = topmost)
